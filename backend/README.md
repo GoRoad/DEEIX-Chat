@@ -71,6 +71,18 @@ backend/
 - 模型能力 JSON 是请求参数、可视化控件、官方原生工具和图像流式能力的后端事实源。
 - 只为明确支持的公开契约保留兼容行为，不增加推测性的兼容 helper；破坏性 API 或数据变更必须说明迁移与兼容影响。
 
+## 聊天生成文件
+
+普通对话有两种方式生成可下载的助手附件。无需新增 API、数据库迁移或外部执行服务。临时对话不持久化生成文件。
+
+1. **原生文件**：管理员按模型开放对应原生工具，由用户在对话中选择。仅接收代码执行结果中的结构化文件，不解析正文里的任意下载地址，使用原路由凭据且不跟随重定向。网关必须透传相关事件和下载端点：
+   - OpenAI Responses：Code Interpreter 自动容器、`container_file_citation` 和 `/v1/containers/{id}/files/{file_id}/content`。
+   - Claude Messages：Code Execution 的成功输出块及可下载的 Files API 元数据和内容。可提示模型把文件复制到 `$OUTPUT_DIR`。仅支持消息转发的网关不一定支持 Files API。
+   - Gemini GenerateContent / Interactions：代码执行后模型返回的内联文件（`inlineData` / `document`）。图片仍走原图片链路；不少模型仅输出图表，不能假设会返回任意格式。通过 OpenAI 兼容路由时按实际返回的 OpenAI 协议处理，而非按模型名识别。
+2. **本地导出**：正文以 `导出为 Word：整理上一条回复`、`导出为 Excel：列出本月用量` 或 `/export csv 按城市汇总` 开头即可。支持 docx、xlsx、csv、txt、md、json；不要求代码解释器，未收到原生文件时将本次可见回答转换为附件，不为转换另发推理请求。Word 导出按段落及一级标题排版，Excel 按等列 CSV 解析并以文本写入单元格。不是原文件的无损格式转换。回答上限 1 MiB。
+
+原生非媒体文件和代码生成的图表支持 DOCX、XLSX、PPTX、PDF、TXT、Markdown、CSV、JSON、PNG、JPEG、GIF、WebP。每条回复最多 4 个生成文件，合计 20 MiB，Office 文件每份解压上限 64 MiB。原有站点文件白名单、上传限制、用户空间配额及权限仍然适用（PPTX 需允许 `application/vnd.openxmlformats-officedocument.presentationml.presentation`）。失败保留回复，提示保存失败，不重跑模型。仅对新回复生效。
+
 ## HTTP 响应
 
 标准响应统一为 `errorMsg + data`：

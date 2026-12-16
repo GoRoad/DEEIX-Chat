@@ -844,6 +844,7 @@ func (s *Service) sendMessageInternal(
 	reasoningContentPassback = plan.reasoningContentPassback
 
 	assistantText := upstreamOutput.Text
+	files := mergeGeneratedFiles(nil, selectedGeneratedFiles(route, generateInput, upstreamOutput))
 	nativeToolRows := upstreamServerToolCallRows(upstreamOutput, runID)
 	toolCallRows = append(toolCallRows, nativeToolRows...)
 	totalUsage := upstreamOutput.Usage
@@ -999,6 +1000,7 @@ func (s *Service) sendMessageInternal(
 		totalUsage = mergeFollowUpUsage(totalUsage, nextOutput, runner.usage)
 		totalServerSideToolUsage = addServerSideToolUsage(totalServerSideToolUsage, nextOutput.ServerSideToolUsage)
 		upstreamOutput = nextOutput
+		files = mergeGeneratedFiles(files, selectedGeneratedFiles(route, followUpInput, nextOutput))
 		llmCallCount = runner.llmRequestCount
 		assistantText = upstreamOutput.Text
 		nextNativeToolRows := upstreamServerToolCallRows(upstreamOutput, runID)
@@ -1042,7 +1044,7 @@ func (s *Service) sendMessageInternal(
 		retErr = ErrToolRunFinalAnswerMissing
 		return nil, retErr
 	}
-	if strings.TrimSpace(assistantText) == "" && len(upstreamOutput.GeneratedImages) == 0 {
+	if strings.TrimSpace(assistantText) == "" && len(upstreamOutput.GeneratedImages) == 0 && len(files) == 0 {
 		retErr = ErrUpstreamEmptyResponse
 		return nil, retErr
 	}
@@ -1127,6 +1129,8 @@ func (s *Service) sendMessageInternal(
 		AssistantText:             assistantText,
 		AssistantReasoningContent: assistantReasoningContent,
 		GeneratedImages:           upstreamOutput.GeneratedImages,
+		GeneratedFiles:            files,
+		ExportFormat:              requestedExport(input.Content),
 		InputTokens:               effectiveInputTokens,
 		CacheReadTokens:           totalUsage.CacheReadTokens,
 		CacheWriteTokens:          totalUsage.CacheWriteTokens,

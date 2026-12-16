@@ -683,6 +683,9 @@ func mergeGenerateOutput(dst *portllm.GenerateOutput, src *portllm.GenerateOutpu
 	if len(src.GeneratedImages) > 0 {
 		dst.GeneratedImages = append(dst.GeneratedImages[:0], src.GeneratedImages...)
 	}
+	if len(src.GeneratedFiles) > 0 {
+		dst.GeneratedFiles = append(dst.GeneratedFiles[:0], src.GeneratedFiles...)
+	}
 	if strings.TrimSpace(src.RawJSON) != "" {
 		dst.RawJSON = src.RawJSON
 	}

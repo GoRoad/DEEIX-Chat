@@ -783,6 +783,7 @@ func parseGeminiResponse(body []byte) (*portllm.GenerateOutput, error) {
 		GeneratedImages:     extractGeminiGeneratedImages(parsed, text),
 		RawJSON:             string(body),
 	}
+	collectGeminiFiles(result, parsed)
 	return result, nil
 }
 
@@ -1063,6 +1064,9 @@ func parseGeminiCodeExecutionServerToolCalls(candidate map[string]any, candidate
 			continue
 		}
 		executionResult := asMap(part["codeExecutionResult"])
+		if len(executionResult) == 0 {
+			executionResult = asMap(part["code_execution_result"])
+		}
 		if len(executionResult) == 0 {
 			continue
 		}
@@ -1420,6 +1424,7 @@ func applyGeminiStreamChunk(
 		}
 	}
 	result.GeneratedImages = append(result.GeneratedImages, extractGeminiGeneratedImages(parsed, result.Text)...)
+	collectGeminiFiles(result, parsed)
 
 	// 函数调用（流式最后一帧可能包含）
 	for _, raw := range asSlice(content["parts"]) {

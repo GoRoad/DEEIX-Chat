@@ -252,9 +252,24 @@ type GenerateOutput struct {
 	ServerSideToolUsage map[string]int64
 	Citations           []string
 	GeneratedImages     []GeneratedImage
+	GeneratedFiles      []GeneratedFile `json:"-"`
 	GeneratedVideos     []GeneratedVideo
 	RawJSON             string
 	Debug               *UpstreamDebugSnapshot `json:"-"`
+}
+
+const (
+	MaxGeneratedFiles     = 4
+	MaxGeneratedFileBytes = 20 << 20 // 每条回复合计上限，另受上传策略限制。
+)
+
+// GeneratedFile 仅携带当前路由的结构化输出。不能从正文或工具输入推断 ID 或 URL。
+type GeneratedFile struct {
+	ContainerID  string
+	FileID       string
+	Filename     string
+	MIMEType     string
+	InlineBase64 string
 }
 
 // GeneratedImage 表示图片生成/编辑接口返回的一张图片。

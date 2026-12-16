@@ -123,6 +123,7 @@ func (s *Service) prepareRouteGeneration(ctx context.Context, input routeGenerat
 		Tools:                  gen.tools,
 		Options:                filteredOptions,
 	}
+	prepareExportPrompt(generateInput.Messages, requestedExport(messageInput.Content))
 	generateInput, budgetFit := fitGenerateInputToModelBudget(
 		generateInput,
 		route.UpstreamModel,
