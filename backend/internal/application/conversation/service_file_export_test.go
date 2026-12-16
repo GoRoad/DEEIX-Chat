@@ -96,3 +96,33 @@ func TestGeneratedFileLimit(t *testing.T) {
 		t.Fatal("file cap or dedup")
 	}
 }
+
+type reusedExportRepo struct{ wordUploadRepo }
+
+func (r *reusedExportRepo) GetLatestActiveFileObjectBySHA(_ context.Context, uid uint, sha string, size int64) (*model.FileObject, error) {
+	if r.source.UserID == uid && r.source.SHA256 == sha && r.source.SizeBytes == size {
+		return &r.source, nil
+	}
+	return nil, nil
+}
+
+func TestExportUsesPerMessageNameOnReuse(t *testing.T) {
+	cfg := config.NewRuntime(config.Config{})
+	files := &reusedExportRepo{}
+	upload := appupload.NewServiceWithRuntime(cfg, files, nil, appupload.Hooks{}, appupload.ErrorSet{}, "test")
+	upload.SetObjectStoreProvider(&conversationTestStoreProvider{store: objectstorage.NewLocal(t.TempDir())})
+	svc := &Service{uploadSvc: upload, cfg: cfg}
+	arg := persistMessageGenerationInput{SendInput: SendMessageInput{UserID: 1, ConversationID: 1}, AssistantMessage: &model.Message{ID: 1}}
+	var first, second assistantImageContentNormalization
+	if !svc.saveGeneratedFile(t.Context(), arg, &first, "first.md", []byte("a,b")) {
+		t.Fatal("first export")
+	}
+	arg.AssistantMessage = &model.Message{ID: 2}
+	if !svc.saveGeneratedFile(t.Context(), arg, &second, "second.csv", []byte("a,b")) {
+		t.Fatal("second export")
+	}
+	a, b := first.AttachmentRows[0], second.AttachmentRows[0]
+	if a.FileID != b.FileID || a.FileName != "first.md" || files.source.FileName != "first.md" || b.FileName != "second.csv" || b.MimeType != "text/csv" || second.AttachmentSnapshots[0].FileName != b.FileName {
+		t.Fatal("reused file leaked its original name or MIME")
+	}
+}

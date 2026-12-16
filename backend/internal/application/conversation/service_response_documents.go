@@ -124,6 +124,10 @@ func (s *Service) saveGeneratedFile(ctx context.Context, input persistMessageGen
 		}
 	}
 	a := attachmentsFromFiles([]model.FileObject{f})[0]
+	// A user's blob can be reused across turns (e.g. identical Markdown and CSV).
+	// Keep the original object intact, but label this attachment by the requested format.
+	a.FileName = name
+	a.MimeType = mimeType
 	a.Kind = "file"
 	if strings.HasPrefix(mimeType, "image/") {
 		a.Kind = "image"
@@ -131,7 +135,7 @@ func (s *Service) saveGeneratedFile(ctx context.Context, input persistMessageGen
 	out.AttachmentSnapshots = append(out.AttachmentSnapshots, a)
 	out.AttachmentRows = append(out.AttachmentRows, model.Attachment{
 		ConversationID: input.SendInput.ConversationID, MessageID: input.AssistantMessage.ID, UserID: input.SendInput.UserID,
-		FileID: f.FileID, Kind: a.Kind, FileName: f.FileName, MimeType: f.DetectedMIME, FileSize: f.SizeBytes,
+		FileID: f.FileID, Kind: a.Kind, FileName: a.FileName, MimeType: a.MimeType, FileSize: f.SizeBytes,
 		SHA256: f.SHA256, StoragePath: f.StoragePath, Status: "active", UploadedAt: time.Now(),
 	})
 	return true
