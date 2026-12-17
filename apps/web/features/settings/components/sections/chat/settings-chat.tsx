@@ -441,6 +441,17 @@ export function SettingsChat() {
           </SettingsFieldRow>
           <div className="space-y-4 pt-4">
             <SettingsFieldRow
+              title={t("defaultModel.autoFiles")}
+              description={t("defaultModel.autoFilesDescription")}
+            >
+              <Switch
+                checked={settings.autoCreateFiles}
+                onCheckedChange={handleBool("chat.auto_create_files")}
+                disabled={loading}
+                aria-label={t("defaultModel.autoFiles")}
+              />
+            </SettingsFieldRow>
+            <SettingsFieldRow
               title={t("defaultModel.autoTitle")}
               description={t("defaultModel.autoTitleDescription")}
             >

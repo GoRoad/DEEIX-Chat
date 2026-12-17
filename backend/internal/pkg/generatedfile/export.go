@@ -13,6 +13,17 @@ import (
 	"github.com/xuri/excelize/v2"
 )
 
+// ExportFormats omits any destination disallowed by the site upload policy.
+func ExportFormats(allowed map[string]struct{}) []string {
+	var result []string
+	for _, format := range []string{"docx", "xlsx", "pdf", "pptx", "csv", "txt", "md", "json"} {
+		if _, ok := allowed[formats["."+format]]; ok || len(allowed) == 0 {
+			result = append(result, format)
+		}
+	}
+	return result
+}
+
 // Export converts visible answer text, never code, URLs, formulas or model-supplied paths.
 func Export(format, text string) ([]byte, error) {
 	text = strings.TrimSpace(text)
@@ -25,6 +36,10 @@ func Export(format, text string) ([]byte, error) {
 		}
 	}
 	switch format {
+	case "pdf":
+		return exportPDF(text)
+	case "pptx":
+		return exportSlides(text)
 	case "docx":
 		return exportWord(text)
 	case "xlsx":

@@ -73,13 +73,19 @@ backend/
 
 ## 聊天生成文件
 
-普通对话有两种方式生成可下载的助手附件。无需新增 API、数据库迁移或外部执行服务。临时对话不持久化生成文件。
+普通对话默认开启「设置 → 聊天 → 按需生成附件」（`chat.auto_create_files`）。可以直接说「把上面的安排做成一份可以下载的表格」，不需要指定命令或打开代码解释器。是否调用工具由模型决定，不保证每次都生成。临时对话不提供本地附件工具。
 
-1. **原生文件**：管理员按模型开放对应原生工具，由用户在对话中选择。仅接收代码执行结果中的结构化文件，不解析正文里的任意下载地址，使用原路由凭据且不跟随重定向。网关必须透传相关事件和下载端点：
+1. **按需生成**：后端按当前路由协议、站点 MIME 白名单和用户偏好提供 `deeix_create_file` 函数；模型返回格式、文件名和正文，服务器只排版，不执行代码、不抓取 URL。纯文件调用无需第二次推理，混合调用沿用工具循环。工具描述占用输入 token。对不支持函数调用的模型可在模型能力 JSON 设置 `"functionCalling": false`，仅禁用自动附件可设 `"autoCreateFiles": false`。关闭偏好不影响手动选择的工具和显式导出。
+
+2. **原生文件**：管理员按模型开放对应原生工具。开启按需生成时，Web 客户端默认提供已授权的自动容器代码解释器，仍尊重已有模型选项缓存；可手动关闭。上游实际使用可能产生容器费用。仅接收代码执行结果中的结构化文件，不解析正文里的任意下载地址，使用原路由凭据且不跟随重定向。网关必须透传相关事件和下载端点：
    - OpenAI Responses：Code Interpreter 自动容器、`container_file_citation` 和 `/v1/containers/{id}/files/{file_id}/content`。
    - Claude Messages：Code Execution 的成功输出块及可下载的 Files API 元数据和内容。可提示模型把文件复制到 `$OUTPUT_DIR`。仅支持消息转发的网关不一定支持 Files API。
    - Gemini GenerateContent / Interactions：代码执行后模型返回的内联文件（`inlineData` / `document`）。图片仍走原图片链路；不少模型仅输出图表，不能假设会返回任意格式。通过 OpenAI 兼容路由时按实际返回的 OpenAI 协议处理，而非按模型名识别。
-2. **本地导出**：正文以 `导出为 Word：整理上一条回复`、`导出为 Excel：列出本月用量` 或 `/export csv 按城市汇总` 开头即可。支持 docx、xlsx、csv、txt、md、json；不要求代码解释器，未收到原生文件时将本次可见回答转换为附件，不为转换另发推理请求。Word 导出按段落及一级标题排版，Excel 按等列 CSV 解析并以文本写入单元格。不是原文件的无损格式转换。回答上限 1 MiB。
+3. **显式导出（兼容旧命令）**：正文以 `导出为 Word：整理上一条回复`、`导出为 Excel：列出本月用量` 或 `/export csv 按城市汇总` 开头即可。支持 docx、xlsx、pdf、pptx、csv、txt、md、json；不要求代码解释器，未收到原生文件时将本次可见回答转换为附件，不为转换另发推理请求。Word 导出按段落及一级标题排版，Excel 按等列 CSV 解析并以文本写入单元格。不是原文件的无损格式转换。回答上限 1 MiB。
+
+本地生成的 PDF 和 PPTX 为基础文字排版，最多 100 页。PDF 使用阅读器的简体中文字体，不支持基本多文种平面以外字符；PPTX 以 `# 标题` 划分幻灯片。代码内容可作为 TXT 保存。
+
+**LiteLLM 网关**：按模型绑定选择协议，不根据模型名猜测。可共用同一网关，分别配置 OpenAI Responses（`/v1/responses`）、Anthropic Messages（`/v1/messages`）或 Google Generate Content（`/v1beta/models/{model}:streamGenerateContent`）。网关转译不等同于原生透传；自定义上游的版本路径、函数调用和原生文件下载需分别验证。已有 OpenAI 兼容路由无需切换即可使用本地函数，前提是渠道正确转发工具声明和调用结果。
 
 原生非媒体文件和代码生成的图表支持 DOCX、XLSX、PPTX、PDF、TXT、Markdown、CSV、JSON、PNG、JPEG、GIF、WebP。每条回复最多 4 个生成文件，合计 20 MiB，Office 文件每份解压上限 64 MiB。原有站点文件白名单、上传限制、用户空间配额及权限仍然适用（PPTX 需允许 `application/vnd.openxmlformats-officedocument.presentationml.presentation`）。失败保留回复，提示保存失败，不重跑模型。仅对新回复生效。
 

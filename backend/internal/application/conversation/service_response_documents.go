@@ -162,6 +162,19 @@ func (s *Service) appendGeneratedFiles(ctx context.Context, input persistMessage
 			failed = true
 		}
 	}
+	if tool := input.AttachmentTool; tool.used() {
+		failed = failed || tool.failed
+		for i, f := range tool.files {
+			if len(input.GeneratedFiles)+i >= llm.MaxGeneratedFiles || int64(len(f.data)) > remaining || ctx.Err() != nil {
+				failed = true
+				break
+			}
+			remaining -= int64(len(f.data))
+			if !s.saveGeneratedFile(ctx, input, out, f.name, f.data) {
+				failed = true
+			}
+		}
+	}
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}

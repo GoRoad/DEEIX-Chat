@@ -26,6 +26,7 @@ type persistMessageGenerationInput struct {
 	GeneratedImages           []llm.GeneratedImage
 	GeneratedFiles            []llm.GeneratedFile
 	ExportFormat              string
+	AttachmentTool            *attachmentTool
 	InputTokens               int64
 	CacheReadTokens           int64
 	CacheWriteTokens          int64
@@ -185,7 +186,7 @@ func assistantCompletionCacheWriteTokens(input persistMessageGenerationInput) in
 
 // persistAssistantArtifactsIfPresent 将制品与回复一次性关联，复用现有消息附件接口。
 func (s *Service) persistAssistantArtifactsIfPresent(ctx context.Context, input persistMessageGenerationInput) (bool, error) {
-	hasFiles := len(input.GeneratedFiles) > 0 || input.ExportFormat != ""
+	hasFiles := len(input.GeneratedFiles) > 0 || input.ExportFormat != "" || input.AttachmentTool.used()
 	var normalized *assistantImageContentNormalization
 	var err error
 	if len(input.GeneratedImages) > 0 {

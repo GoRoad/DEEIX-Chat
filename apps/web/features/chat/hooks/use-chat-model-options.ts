@@ -146,6 +146,7 @@ function mergeDefaultNativeTools(
   nativeTools: ModelNativeToolConfig[],
   catalog: ModelOptionPolicy["nativeTools"],
   modelProtocols: string[],
+  autoCreateFiles: boolean,
 ): ConversationOptions {
   const currentTools = Array.isArray(defaultOptions.tools)
     ? defaultOptions.tools.filter((item) => item !== null && typeof item === "object" && !Array.isArray(item))
@@ -154,7 +155,12 @@ function mergeDefaultNativeTools(
   const defaultToolPayloads = nativeTools
     .filter((tool) =>
       tool.enabled
-      && tool.defaultEnabled
+      && (tool.defaultEnabled || (
+        autoCreateFiles
+        && tool.type === "code_interpreter"
+        && isRecord(tool.payload.container)
+        && tool.payload.container.type === "auto"
+      ))
     )
     .flatMap((tool) => nativeToolDefinitionVariantsFromConfig(tool, catalog, modelProtocols))
     .flatMap((tool) => {
@@ -182,6 +188,7 @@ function resolveDefaultOptions(
   nativeTools: ModelNativeToolConfig[],
   catalog: ModelOptionPolicy["nativeTools"],
   modelProtocols: string[],
+  autoCreateFiles: boolean,
 ): ConversationOptions {
   const parsed = parseJSONObject(raw);
   if (!parsed) {
@@ -189,7 +196,7 @@ function resolveDefaultOptions(
   }
   const defaults = parsed.defaultOptions;
   const defaultOptions = isRecord(defaults) ? sanitizeConversationOptions(defaults) : {};
-  return mergeDefaultNativeTools(defaultOptions, nativeTools, catalog, modelProtocols);
+  return mergeDefaultNativeTools(defaultOptions, nativeTools, catalog, modelProtocols, autoCreateFiles && parsed.autoCreateFiles !== false);
 }
 
 const isModelOptionControlType = isOneOf(MODEL_OPTION_CONTROL_TYPES);
@@ -349,7 +356,8 @@ function resolveMCPMaxSelectedTools(value: unknown): number {
 
 function toChatModelOption(
   item: PublicModelDTO,
-  nativeToolCatalog: ModelOptionPolicy["nativeTools"] = [],
+  nativeToolCatalog: ModelOptionPolicy["nativeTools"],
+  autoCreateFiles: boolean,
 ): ChatModelOption {
   const protocols = parseProtocolsJSON(item.protocolsJSON);
   const nativeTools = resolveNativeTools(item.capabilitiesJSON);
@@ -367,7 +375,7 @@ function toChatModelOption(
     personalProviderIcon: item.source === "personal" ? resolveModelProviderIcon(item.providerIcon, item.providerHost) : "",
     kinds: parseKindsJSON(item.kindsJSON),
     protocols,
-    defaultOptions: resolveDefaultOptions(item.capabilitiesJSON, nativeTools, nativeToolCatalog, protocols),
+    defaultOptions: resolveDefaultOptions(item.capabilitiesJSON, nativeTools, nativeToolCatalog, protocols, autoCreateFiles),
     optionControls: resolveOptionControls(item.capabilitiesJSON),
     lockedOptionPaths: resolveLockedOptionPaths(item.capabilitiesJSON),
     nativeToolKeys: resolveNativeToolKeys(item.capabilitiesJSON),
@@ -424,6 +432,7 @@ export function useChatModelOptions({
   const previousResetTokenRef = React.useRef(resetToken);
   const runModelRequestRef = React.useRef(0);
   const modelCatalogRequestRef = React.useRef<Promise<ModelCatalogRefreshResult> | null>(null);
+  const autoCreateFiles = userSettings["chat.auto_create_files"] !== "false";
   const userDefaultModel = userSettings["chat.default_model"]?.trim() ?? "";
   const sendShortcut: SendShortcut = parseSendShortcut(userSettings["chat.send_on_enter"]);
   const restoreDraftOnFailure = userSettings["chat.restore_draft_on_failure"] !== "false";
@@ -495,8 +504,8 @@ export function useChatModelOptions({
 
     const catalog = await refreshModelCatalog();
     const nextModel = catalog.models.find((item) => item.platformModelName === normalizedName);
-    return nextModel ? toChatModelOption(nextModel, catalog.modelOptionPolicy?.nativeTools ?? []) : null;
-  }, [refreshModelCatalog]);
+    return nextModel ? toChatModelOption(nextModel, catalog.modelOptionPolicy?.nativeTools ?? [], autoCreateFiles) : null;
+  }, [refreshModelCatalog, autoCreateFiles]);
 
   React.useEffect(() => {
     let cancelled = false;
@@ -653,8 +662,8 @@ export function useChatModelOptions({
 
   const modelOptions = React.useMemo<ChatModelOption[]>(
     () =>
-      availableModels.map((model) => toChatModelOption(model, modelOptionPolicy?.nativeTools ?? [])),
-    [availableModels, modelOptionPolicy?.nativeTools],
+      availableModels.map((model) => toChatModelOption(model, modelOptionPolicy?.nativeTools ?? [], autoCreateFiles)),
+    [availableModels, modelOptionPolicy?.nativeTools, autoCreateFiles],
   );
 
   return {

@@ -9,7 +9,7 @@ import (
 
 // Only a command at the very beginning of the actual user turn can trigger an export.
 // Never treat quoted assistant output, a prompt fragment or an uploaded file as a request.
-var exportCommand = regexp.MustCompile(`(?i)^(?:/export[ \t]+|导出为[ \t]*)(docx|word|excel|xlsx|csv|txt|md|markdown|json)(?:[ \t]*[:：][ \t]*|\s+)(?s:.+)$`)
+var exportCommand = regexp.MustCompile(`(?i)^(?:/export[ \t]+|导出为[ \t]*)(docx|word|excel|xlsx|pdf|pptx|ppt|csv|txt|md|markdown|json)(?:[ \t]*[:：][ \t]*|\s+)(?s:.+)$`)
 
 func requestedExport(content string) string {
 	m := exportCommand.FindStringSubmatch(strings.TrimSpace(content))
@@ -17,6 +17,8 @@ func requestedExport(content string) string {
 		return ""
 	}
 	switch format := strings.ToLower(m[1]); format {
+	case "ppt":
+		return "pptx"
 	case "word":
 		return "docx"
 	case "excel":
@@ -39,7 +41,9 @@ func prepareExportPrompt(messages []llm.Message, format string) {
 		instruction += " Return comma-separated CSV with a header and the same number of fields per record. Quote fields containing commas."
 	case "json":
 		instruction += " Return valid JSON."
-	case "docx":
+	case "pptx":
+		instruction += " Start each slide with # title on its own line, then one point per line."
+	case "docx", "pdf":
 		instruction += " Use plain text paragraphs separated by newlines, with # for top-level headings."
 	}
 	for i := len(messages) - 1; i >= 0; i-- {

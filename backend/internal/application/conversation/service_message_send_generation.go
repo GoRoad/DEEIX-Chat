@@ -30,6 +30,7 @@ type routeGenerationContext struct {
 	conversation           *model.Conversation
 	cfg                    config.Config
 	tools                  []llm.ToolDefinition
+	autoFiles              bool
 	promptCacheSessionKey  string
 	statefulContextConfig  string
 	statefulContextState   string
@@ -61,6 +62,7 @@ type routeGenerationPlan struct {
 	llmMessages               []llm.Message
 	fullLLMMessages           []llm.Message
 	generateInput             llm.GenerateInput
+	attachmentTool            *attachmentTool
 	estimatedPromptTokens     int64
 	fullContextPromptTokens   int64
 	statefulPrefixFingerprint string
@@ -123,6 +125,9 @@ func (s *Service) prepareRouteGeneration(ctx context.Context, input routeGenerat
 		Tools:                  gen.tools,
 		Options:                filteredOptions,
 	}
+	if gen.autoFiles && strings.TrimSpace(cfg.ModelOptionPolicyMode) != modelOptionPolicyDisabled && messageInput.Options["tool_choice"] != "none" {
+		plan.attachmentTool = offerAttachmentTool(&generateInput, route, cfg.FileAllowedMIMETypes)
+	}
 	prepareExportPrompt(generateInput.Messages, requestedExport(messageInput.Content))
 	generateInput, budgetFit := fitGenerateInputToModelBudget(
 		generateInput,
@@ -154,7 +159,7 @@ func (s *Service) prepareRouteGeneration(ctx context.Context, input routeGenerat
 		ContextConfig:     gen.statefulContextConfig,
 		ContextState:      gen.statefulContextState,
 		Messages:          promptStatePrefixMessages(fullLLMMessages),
-		Tools:             gen.tools,
+		Tools:             generateInput.Tools,
 		Options:           filteredOptions,
 	})
 

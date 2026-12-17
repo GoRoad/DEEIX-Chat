@@ -29,6 +29,8 @@ type executeAssistantToolCallsInput struct {
 	Ledger            *toolExecutionLedger
 	ResultTokenBudget int64
 	Ephemeral         bool
+	AttachmentTool    *attachmentTool
+	NativeFileCount   int
 }
 
 type executeAssistantToolCallsResult struct {
@@ -70,7 +72,16 @@ func (s *Service) executeAssistantToolCalls(ctx context.Context, input executeAs
 	}
 	executedToolCalls := append([]llm.ToolCall(nil), toolCalls...)
 	if input.TraceRecorder != nil {
-		summary, markdown, payload := buildToolTrace(buildRequestedToolCallRows(toolCalls, input.ToolNameMap, input.RunID))
+		traceCalls := toolCalls
+		if input.AttachmentTool != nil {
+			traceCalls = append([]llm.ToolCall(nil), toolCalls...)
+			for i, call := range traceCalls {
+				if input.AttachmentTool.handles(call) {
+					traceCalls[i].ArgumentsJSON = ""
+				}
+			}
+		}
+		summary, markdown, payload := buildToolTrace(buildRequestedToolCallRows(traceCalls, input.ToolNameMap, input.RunID))
 		input.TraceRecorder.syncToolSection(summary, markdown, payload, messageTraceStatusStreaming)
 	}
 
@@ -95,6 +106,11 @@ func (s *Service) executeAssistantToolCalls(ctx context.Context, input executeAs
 			ErrorJSON:      "",
 		}
 
+		if !input.Ephemeral && input.AttachmentTool.handles(item) {
+			local := input.AttachmentTool.stage(item, input.RunID, input.NativeFileCount)
+			slots[i] = toolExecutionSlot{row: local, result: buildToolResultForModel(local, modelToolName)}
+			continue
+		}
 		binding := resolveMCPBinding(modelToolName, input.MCPBindings)
 		if binding == nil {
 			row.Status = "error"
