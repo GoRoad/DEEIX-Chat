@@ -6,6 +6,7 @@ import {
   resolveModelOptionPolicyProtocol,
 } from "@/entities/model";
 import type { ConversationOptions } from "@/shared/api/conversation-types";
+import { isOneOf } from "@/shared/lib/type-guards";
 
 // Provider-native tools (web search, code execution…) enabled per model by the administrator. The
 // user's choice travels in `options.tools`; the backend re-validates it against the model config.
@@ -15,6 +16,17 @@ export type NativeToolVisualOption = {
   variants: NativeToolDefinition[];
   protocols: string[];
 };
+
+export const CODE_EXECUTION_MODE_KEY = "deeix_code_execution_mode";
+export const CODE_EXECUTION_MODES = ["auto", "native_only", "off"] as const;
+export const isCodeExecutionMode = isOneOf(CODE_EXECUTION_MODES);
+type CodeExecutionMode = (typeof CODE_EXECUTION_MODES)[number];
+export type NativeToolChoice = boolean | CodeExecutionMode;
+
+function supportsCodeExecutionModes(definitions: NativeToolDefinition[]): boolean {
+  return definitions.some((tool) => tool.toolKey === "google.code_execution"
+    && resolveModelOptionPolicyProtocol(tool.protocol) === "gemini_generate_content");
+}
 
 export function isPlainOptionObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -32,6 +44,9 @@ function providerToolMatchesDefinition(tool: Record<string, unknown>, definition
   const toolType = typeof tool.type === "string" ? tool.type.trim() : "";
   if (toolType) {
     return toolType === definition.type;
+  }
+  if (definition.toolKey === "google.code_execution" && resolveModelOptionPolicyProtocol(definition.protocol) === "gemini_generate_content") {
+    return Object.hasOwn(tool, "code_execution") || Object.hasOwn(tool, "codeExecution");
   }
   return Object.keys(definition.payload ?? {}).some((key) => key !== "type" && Object.hasOwn(tool, key));
 }
@@ -124,22 +139,39 @@ export function ignoredProviderToolValues(
   return value.filter((item) => !providerToolMatchesAnyDefinition(item, definitions));
 }
 
-export function hasProviderTool(options: ConversationOptions, definitions: NativeToolDefinition[]): boolean {
-  return providerToolObjectsFromOptions(options).some((tool) =>
+// A mode never grants access by itself. Legacy enabled tools use Auto; a missing tool
+// in an explicit list (including []) means Off, even if the model enables it by default.
+export function nativeToolState(
+  definitions: NativeToolDefinition[],
+  options: ConversationOptions,
+  defaults: ConversationOptions,
+  lockedPaths: readonly string[],
+) {
+  const toolsLocked = lockedPaths.includes("tools");
+  const source = toolsLocked || options.tools === undefined ? defaults : options;
+  const enabled = providerToolObjectsFromOptions(source).some((tool) =>
     definitions.some((definition) => providerToolMatchesDefinition(tool, definition))
   );
+  if (!supportsCodeExecutionModes(definitions)) {
+    return { enabled, locked: toolsLocked, mode: null };
+  }
+  const locked = toolsLocked || lockedPaths.includes(CODE_EXECUTION_MODE_KEY);
+  const requested = (locked ? undefined : options[CODE_EXECUTION_MODE_KEY]) ?? defaults[CODE_EXECUTION_MODE_KEY];
+  const mode: CodeExecutionMode = !enabled ? "off" : requested == null ? "auto" : isCodeExecutionMode(requested) ? requested : "off";
+  return { enabled: mode !== "off", locked, mode };
 }
 
-export function setProviderToolEnabled(
+export function setProviderToolChoice(
   options: ConversationOptions,
   definitions: NativeToolDefinition[],
-  enabled: boolean,
+  choice: NativeToolChoice,
+  defaults: ConversationOptions,
 ): ConversationOptions {
-  const tools = providerToolObjectsFromOptions(options);
+  const tools = providerToolObjectsFromOptions(options.tools === undefined ? defaults : options);
   const matchesTool = (tool: Record<string, unknown>) =>
     definitions.some((definition) => providerToolMatchesDefinition(tool, definition));
   const nextTools = tools.filter((tool) => !matchesTool(tool));
-  if (enabled) {
+  if (choice !== false && choice !== "off") {
     const seenPayloads = new Set<string>();
     for (const definition of definitions) {
       const payload = Object.keys(definition.payload).length > 0
@@ -154,10 +186,9 @@ export function setProviderToolEnabled(
     }
   }
 
-  if (nextTools.length === 0) {
-    const { tools: _tools, ...rest } = options;
-    return rest;
+  if (typeof choice !== "boolean" && supportsCodeExecutionModes(definitions)) {
+    return { ...options, tools: nextTools, [CODE_EXECUTION_MODE_KEY]: choice };
   }
-
+  // Do not omit an explicitly empty list: the server would restore defaultOptions.tools.
   return { ...options, tools: nextTools };
 }

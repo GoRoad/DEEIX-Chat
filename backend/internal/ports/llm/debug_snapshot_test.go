@@ -5,6 +5,14 @@ import (
 	"testing"
 )
 
+func TestSanitizeUpstreamDebugCalculator(t *testing.T) {
+	raw := []byte(`{"parts":[{"functionCall":{"name":"deeix_calculate","args":{"data":"private"}}},{"functionResponse":{"name":"deeix_calculate","response":{"result":"private"}}},{"functionCall":{"name":"other","args":{"data":"public"}}}]}`)
+	got := SanitizeUpstreamDebugPayload(raw)
+	if strings.Contains(got.Body, "private") || !strings.Contains(got.Body, "public") || got.RedactedParts != 2 {
+		t.Fatalf("unexpected calculator snapshot: %+v", got)
+	}
+}
+
 func TestSanitizeUpstreamDebugPayloadRedactsSmallAndMultipleDataURLs(t *testing.T) {
 	raw := []byte(`plain data:text/plain,hello data:image/png;base64,eA==`)
 	result := SanitizeUpstreamDebugPayload(raw)

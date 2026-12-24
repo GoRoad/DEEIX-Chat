@@ -19,7 +19,12 @@ import {
   nextModelControlPlacements,
   splitComposerControlItems,
 } from "@/features/chat/model/chat-model-control-placements";
-import type { NativeToolVisualOption } from "@/features/chat/model/chat-native-tools";
+import {
+  CODE_EXECUTION_MODES,
+  type NativeToolChoice,
+  type NativeToolVisualOption,
+  type nativeToolState,
+} from "@/features/chat/model/chat-native-tools";
 import { useIsMobile } from "@/shared/hooks/use-mobile";
 import { useChatPopoverAlignOffset } from "@/features/chat/hooks/use-chat-popover-align-offset";
 import { cn } from "@/lib/utils";
@@ -60,18 +65,22 @@ const HEADER_ACTION_CLASSNAME =
 // Composer controls: the administrator's model controls plus provider-native tool toggles.
 type ComposerItem =
   | (ComposerControlItem & { source: "control"; control: ModelControl; label: string })
-  | (ComposerControlItem & { source: "tool"; tool: NativeToolVisualOption; label: string; description: string });
+  | (ComposerControlItem & { source: "tool"; tool: NativeToolVisualOption; label: string; description: string; state: ReturnType<typeof nativeToolState> });
+
+function opensSubmenu(item: ComposerItem) {
+  return item.source === "tool" ? item.state.mode !== null : item.control.type !== "toggle";
+}
 
 export type ChatModelControlsProps = {
   controls: ModelControl[];
   selections: ChatModelControlSelections;
   nativeTools: NativeToolVisualOption[];
-  isNativeToolEnabled: (tool: NativeToolVisualOption) => boolean;
+  getNativeToolState: (tool: NativeToolVisualOption) => ReturnType<typeof nativeToolState>;
   placements: ModelControlPlacements;
   disabled: boolean;
   placementPreference: "top" | "bottom";
   onControlChange: (controlID: string, value: ModelControlValue | null) => void;
-  onNativeToolChange: (tool: NativeToolVisualOption, enabled: boolean) => void;
+  onNativeToolChange: (tool: NativeToolVisualOption, choice: NativeToolChoice) => void;
   onPlacementsChange: (placements: ModelControlPlacements) => void;
   // Entry at the bottom of the popover that opens the parameter dialog (raw JSON).
   advancedOptions?: { label: string; onOpen: () => void };
@@ -131,7 +140,7 @@ export function ChatModelControls({
   controls,
   selections,
   nativeTools,
-  isNativeToolEnabled,
+  getNativeToolState,
   placements,
   disabled,
   placementPreference,
@@ -142,6 +151,7 @@ export function ChatModelControls({
   labels,
 }: ChatModelControlsProps) {
   const t = useTranslations("chat.modelControls");
+  const tExecution = useTranslations("chat.codeExecutionMode");
   const title = labels?.title ?? t("title");
   const moreLabel = labels?.more ?? t("more");
   const tReasoning = useTranslations("chat.reasoningEffort");
@@ -173,11 +183,12 @@ export function ChatModelControls({
       pinnable: true,
       source: "tool",
       tool,
+      state: getNativeToolState(tool),
       label: localizedNativeToolText(messages, "nativeToolLabels", tool.primary.toolKey)
         || tool.primary.label || tool.primary.type || tool.primary.toolKey,
       description: localizedNativeToolText(messages, "nativeToolDescriptions", tool.primary.toolKey) || tool.primary.description,
     })),
-  ], [controlLabel, controls, messages, nativeTools]);
+  ], [controlLabel, controls, getNativeToolState, messages, nativeTools]);
   const { toolbar } = React.useMemo(() => splitComposerControlItems(items, placements), [items, placements]);
   const toolbarIDs = React.useMemo(() => new Set(toolbar.map((item) => item.id)), [toolbar]);
 
@@ -196,10 +207,10 @@ export function ChatModelControls({
   }, [t, tLevels, tReasoning]);
 
   const isItemActive = React.useCallback((item: ComposerItem) => {
-    if (item.source === "tool") return isNativeToolEnabled(item.tool);
+    if (item.source === "tool") return item.state.enabled;
     if (item.control.type === "toggle") return resolveControlValue(item.control, selections) === MODEL_CONTROL_TOGGLE_ON;
     return isControlChanged(item.control, selections);
-  }, [isNativeToolEnabled, selections]);
+  }, [selections]);
 
   const [moreOpen, setMoreOpen] = React.useState(false);
   const moreTooltip = useMenuTriggerTooltip(moreOpen);
@@ -215,15 +226,18 @@ export function ChatModelControls({
 
   const changedControls = controls.filter((control) => isControlChanged(control, selections));
   const drillTarget = isMobile ? items.find((item) => item.id === drillID) : undefined;
-  const drillItem = drillTarget?.source === "control" && drillTarget.control.type !== "toggle" ? drillTarget : null;
+  const drillItem = drillTarget && opensSubmenu(drillTarget) ? drillTarget : null;
   const pinnedCount = toolbar.length;
 
+  const itemValue = (item: ComposerItem) => {
+    if (item.source === "control") return valueLabel(item.control, resolveControlValue(item.control, selections));
+    return item.state.mode ? tExecution(item.state.mode) : t(item.state.enabled ? "on" : "off");
+  };
+
   const itemTooltip = (item: ComposerItem) => {
-    if (item.source === "tool") return item.label;
-    const value = resolveControlValue(item.control, selections);
-    return item.control.locked
-      ? t("lockedTooltip", { label: item.label, value: valueLabel(item.control, value) })
-      : t("valueTooltip", { label: item.label, value: valueLabel(item.control, value) });
+    const locked = item.source === "control" ? item.control.locked : item.state.locked;
+    if (!locked && item.source === "tool" && !item.state.mode) return item.label;
+    return t(locked ? "lockedTooltip" : "valueTooltip", { label: item.label, value: itemValue(item) });
   };
 
   // Trailing pin button: one click to pin or unpin; disabled once the pin limit is reached.
@@ -253,7 +267,30 @@ export function ChatModelControls({
     );
   };
 
-  const renderOptionRows = (control: ModelControl, close: () => void) => {
+  const renderOptionRows = (item: ComposerItem, close: () => void) => {
+    if (item.source === "tool") {
+      return CODE_EXECUTION_MODES.map((mode) => (
+        <button
+          key={mode}
+          type="button"
+          aria-pressed={item.state.mode === mode}
+          data-selected={item.state.mode === mode}
+          disabled={disabled || item.state.locked}
+          className={cn(OPTION_ROW_CLASSNAME, "h-auto py-1.5")}
+          onClick={() => {
+            onNativeToolChange(item.tool, mode);
+            close();
+          }}
+        >
+          <span className="min-w-0 flex-1">
+            <span className="block text-xs font-medium">{tExecution(mode)}</span>
+            <span className="block text-[11px] leading-4 text-muted-foreground">{tExecution(`${mode}Help`)}</span>
+          </span>
+          {item.state.mode === mode ? <Check className="size-3.5 shrink-0 text-primary" strokeWidth={2} /> : null}
+        </button>
+      ));
+    }
+    const { control } = item;
     const value = resolveControlValue(control, selections);
     if (control.type === "number") {
       return <ChatModelControlNumber control={control} value={value} onChange={(next) => onControlChange(control.id, next)} />;
@@ -283,24 +320,24 @@ export function ChatModelControls({
   };
 
   // Value controls (select, number) open their options in a second-level panel.
-  const renderValueRow = (item: ComposerItem & { source: "control" }) => {
-    const { control } = item;
-    const value = resolveControlValue(control, selections);
-    const Icon = resolveModelControlIcon(control);
+  const renderValueRow = (item: ComposerItem) => {
+    const locked = item.source === "control" ? item.control.locked : item.state.locked;
+    const description = item.source === "control" ? item.control.description : item.description;
+    const Icon = item.source === "control" ? resolveModelControlIcon(item.control) : resolveNativeToolIcon(item.tool.primary.type);
     const active = isItemActive(item);
     const row = (
       <button
         type="button"
         className={ROW_MAIN_CLASSNAME}
-        disabled={disabled || control.locked}
-        title={control.description || undefined}
+        disabled={disabled || locked}
+        title={description || undefined}
         aria-label={itemTooltip(item)}
         onClick={isMobile ? () => setDrillID(item.id) : undefined}
       >
         <Icon className={cn("size-3.5 shrink-0", active ? "text-primary" : "text-muted-foreground")} strokeWidth={1.6} />
         <span className="min-w-0 flex-1 truncate text-xs font-medium text-current">{item.label}</span>
-        <span className="max-w-24 shrink-0 truncate text-[11px] text-muted-foreground">{valueLabel(control, value)}</span>
-        {control.locked ? (
+        <span className="max-w-24 shrink-0 truncate text-[11px] text-muted-foreground">{itemValue(item)}</span>
+        {locked ? (
           <Lock className="size-3 shrink-0 text-muted-foreground" strokeWidth={1.6} />
         ) : (
           <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" strokeWidth={1.6} />
@@ -310,7 +347,7 @@ export function ChatModelControls({
     return (
       <div key={item.id} className={ROW_CONTAINER_CLASSNAME}>
         {isMobile ? row : (
-          <ChatModelControlSubmenu header={item.label} trigger={row} renderContent={(close) => renderOptionRows(control, close)} />
+          <ChatModelControlSubmenu header={item.label} trigger={row} renderContent={(close) => renderOptionRows(item, close)} />
         )}
         {renderPinButton(item)}
       </div>
@@ -323,7 +360,7 @@ export function ChatModelControls({
     const Icon = isTool ? resolveNativeToolIcon(item.tool.primary.type) : resolveModelControlIcon(item.control);
     const active = isItemActive(item);
     const checked = isTool ? active : resolveControlValue(item.control, selections) === MODEL_CONTROL_TOGGLE_ON;
-    const locked = !isTool && item.control.locked;
+    const locked = isTool ? item.state.locked : item.control.locked;
     const description = isTool ? item.description : item.control.description;
     const toggle = () => {
       if (isTool) {
@@ -353,12 +390,13 @@ export function ChatModelControls({
   };
 
   const renderMenuItem = (item: ComposerItem) =>
-    item.source === "control" && item.control.type !== "toggle" ? renderValueRow(item) : renderToggleRow(item);
+    opensSubmenu(item) ? renderValueRow(item) : renderToggleRow(item);
 
   const renderToolbarItem = (item: ComposerItem) => {
     const Icon = item.source === "tool" ? resolveNativeToolIcon(item.tool.primary.type) : resolveModelControlIcon(item.control);
     const active = isItemActive(item);
-    const locked = item.source === "control" && item.control.locked;
+    const locked = item.source === "control" ? item.control.locked : item.state.locked;
+    const submenu = opensSubmenu(item);
     const button = (
       <InputGroupButton
         type="button"
@@ -367,8 +405,8 @@ export function ChatModelControls({
         className={cn(TRIGGER_CLASSNAME, active && TRIGGER_ACTIVE_CLASSNAME)}
         disabled={disabled || locked}
         aria-label={itemTooltip(item)}
-        aria-pressed={item.source === "tool" || item.control.type === "toggle" ? active : undefined}
-        onClick={item.source === "tool"
+        aria-pressed={submenu ? undefined : active}
+        onClick={submenu ? undefined : item.source === "tool"
           ? () => onNativeToolChange(item.tool, !active)
           : item.control.type === "toggle"
             ? () => onControlChange(item.control.id, active ? MODEL_CONTROL_TOGGLE_OFF : MODEL_CONTROL_TOGGLE_ON)
@@ -377,7 +415,7 @@ export function ChatModelControls({
         <Icon className="size-4" strokeWidth={1.6} />
       </InputGroupButton>
     );
-    if (item.source === "tool" || item.control.type === "toggle" || locked) {
+    if (!submenu || locked) {
       return (
         <Tooltip key={item.id}>
           <TooltipTrigger asChild>{button}</TooltipTrigger>
@@ -385,7 +423,6 @@ export function ChatModelControls({
         </Tooltip>
       );
     }
-    const { control } = item;
     return (
       <ChatModelControlSubmenu
         key={item.id}
@@ -395,7 +432,7 @@ export function ChatModelControls({
         align="end"
         avoidCollisions={false}
         trigger={button}
-        renderContent={(close) => renderOptionRows(control, close)}
+        renderContent={(close) => renderOptionRows(item, close)}
       />
     );
   };
@@ -459,7 +496,7 @@ export function ChatModelControls({
                 <span className="min-w-0 truncate text-right text-foreground/70">{drillItem.label}</span>
               </div>
               <div className="min-h-0 max-h-80 space-y-0.5 overflow-y-auto px-0.5">
-                {renderOptionRows(drillItem.control, () => setDrillID(null))}
+                {renderOptionRows(drillItem, () => setDrillID(null))}
               </div>
             </>
           ) : (

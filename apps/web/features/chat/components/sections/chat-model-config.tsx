@@ -36,11 +36,15 @@ import {
   setOptionAtPath,
 } from "@/features/chat/model/conversation-options";
 import {
-  hasProviderTool,
+  CODE_EXECUTION_MODE_KEY,
+  CODE_EXECUTION_MODES,
   ignoredProviderToolValues,
+  isCodeExecutionMode,
   isPlainOptionObject,
+  type NativeToolChoice,
+  nativeToolState,
   nativeToolVisualOptionsFromConfigs,
-  setProviderToolEnabled,
+  setProviderToolChoice,
 } from "@/features/chat/model/chat-native-tools";
 import type { ModelOptionControl } from "@/features/chat/types/chat-runtime";
 import { cn } from "@/lib/utils";
@@ -454,7 +458,7 @@ function visualOptionsFromOptions(
     return [{ key: optionPathKey(path), path, value, active: true, editable: true }];
   });
   const topLevelOptions = Object.entries(options).flatMap(([key, value]): VisualOption[] => {
-    if (isReservedConversationOptionKey(key)) {
+    if (isReservedConversationOptionKey(key) || key === CODE_EXECUTION_MODE_KEY) {
       return [];
     }
     if (isEditableOptionValue(value)) {
@@ -466,7 +470,7 @@ function visualOptionsFromOptions(
     .filter((item, index, items) => items.findIndex((candidate) => candidate.key === item.key) === index);
   const visibleKeys = new Set(editableOptions.map((item) => item.key));
   const ignoredOptions = optionValueEntriesFromOptions(options).flatMap((entry): VisualOption[] => {
-    if (visibleKeys.has(entry.key)) {
+    if (visibleKeys.has(entry.key) || entry.key === CODE_EXECUTION_MODE_KEY) {
       return [];
     }
     if (entry.key === "tools") {
@@ -757,6 +761,8 @@ export function ChatModelConfig({
   onOpenChange: setDialogOpen,
 }: ChatModelConfigProps) {
   const tCommon = useTranslations("common.actions");
+  const tExecution = useTranslations("chat.codeExecutionMode");
+  const toolIDPrefix = React.useId();
   const tComposer = useTranslations("chat.composer");
   const tOptionLabels = useTranslations("chat.optionLabels");
   const tOptionDescriptions = useTranslations("chat.optionDescriptions");
@@ -770,8 +776,10 @@ export function ChatModelConfig({
   const effectiveDefaultOptions = restoredDefaultOptions ?? defaultOptions;
   const modelProtocolLabels = selectedProtocols.map(resolveProtocolLabel).join(" / ");
   const nativeToolVisualOptions = React.useMemo(
-    () => nativeToolVisualOptionsFromConfigs(nativeTools, nativeToolKeys, modelOptionPolicy?.nativeTools ?? [], selectedProtocols),
-    [modelOptionPolicy?.nativeTools, nativeToolKeys, nativeTools, selectedProtocols],
+    () => modelOptionPolicy?.mode?.trim() === "disabled"
+      ? []
+      : nativeToolVisualOptionsFromConfigs(nativeTools, nativeToolKeys, modelOptionPolicy?.nativeTools ?? [], selectedProtocols),
+    [modelOptionPolicy?.mode, modelOptionPolicy?.nativeTools, nativeToolKeys, nativeTools, selectedProtocols],
   );
   const nativeToolDefinitions = React.useMemo(
     () => nativeToolVisualOptions.flatMap((item) => item.variants),
@@ -876,10 +884,10 @@ export function ChatModelConfig({
   );
 
   const updateProviderTool = React.useCallback(
-    (definitions: NativeToolDefinition[], enabled: boolean) => {
-      replaceRawOptionsDraft(setProviderToolEnabled(optionsObjectRef.current, definitions, enabled));
+    (definitions: NativeToolDefinition[], choice: NativeToolChoice) => {
+      replaceRawOptionsDraft(setProviderToolChoice(optionsObjectRef.current, definitions, choice, effectiveDefaultOptions));
     },
-    [replaceRawOptionsDraft],
+    [effectiveDefaultOptions, replaceRawOptionsDraft],
   );
 
   const handleOptionsJSONChange = React.useCallback((value: string) => {
@@ -1048,9 +1056,12 @@ export function ChatModelConfig({
                   <p className="truncate text-xs text-foreground/80">{nativeToolGroup.title}</p>
                 </div>
                 <div className="space-y-1">
-                  {nativeToolGroup.options.map((toolOption) => {
+                  {nativeToolGroup.options.map((toolOption, index) => {
                     const tool = toolOption.primary;
-                    const checked = hasProviderTool(optionsObject, toolOption.variants);
+                    const toolID = `${toolIDPrefix}-${index}`;
+                    const { enabled: checked, locked, mode } = nativeToolState(
+                      toolOption.variants, optionsObject, effectiveDefaultOptions, lockedOptionPaths,
+                    );
                     const label = resolveNativeToolLabel(tool, messages);
                     const description = resolveNativeToolDescription(tool, messages);
                     const typeLabel = tool.type.trim();
@@ -1061,12 +1072,36 @@ export function ChatModelConfig({
                     return (
                       <label
                         key={tool.toolKey || `${tool.provider}:${tool.type}`}
+                        htmlFor={toolID}
                         className="flex min-w-0 cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 hover:bg-muted/50"
                       >
-                        <Checkbox
-                          checked={checked}
-                          onCheckedChange={(nextChecked) => updateProviderTool(toolOption.variants, nextChecked === true)}
-                        />
+                        {mode ? (
+                          <Select
+                            value={mode}
+                            disabled={locked}
+                            onValueChange={(value) => {
+                              if (isCodeExecutionMode(value)) updateProviderTool(toolOption.variants, value);
+                            }}
+                          >
+                            <SelectTrigger id={toolID} aria-label={label} className="w-auto shrink-0 px-1.5">
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                              {CODE_EXECUTION_MODES.map((choice) => (
+                                <SelectItem key={choice} value={choice} title={tExecution(`${choice}Help`)}>
+                                  {tExecution(choice)}
+                                </SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
+                        ) : (
+                          <Checkbox
+                            id={toolID}
+                            checked={checked}
+                            disabled={locked}
+                            onCheckedChange={(nextChecked) => updateProviderTool(toolOption.variants, nextChecked === true)}
+                          />
+                        )}
                         <span className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)] text-xs">
                           <span className="min-w-0 truncate text-foreground/80">
                             {label}

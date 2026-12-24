@@ -2,10 +2,10 @@ package conversation
 
 import (
 	"encoding/json"
-	"github.com/DEEIX-AI/DEEIX-Chat/backend/internal/pkg/textutil"
 	"strings"
 
 	domainchannel "github.com/DEEIX-AI/DEEIX-Chat/backend/internal/domain/channel"
+	"github.com/DEEIX-AI/DEEIX-Chat/backend/internal/pkg/textutil"
 	"github.com/DEEIX-AI/DEEIX-Chat/backend/internal/ports/llm"
 	"github.com/DEEIX-AI/DEEIX-Chat/backend/internal/shared/nativetool"
 )
@@ -17,6 +17,7 @@ const (
 )
 
 var hardDeniedModelOptionPaths = [][]string{
+	{executionModeKey}, // DEEIX 本地调度选项，不能透传给任何上游。
 	{"model"},
 	{"messages"},
 	{"input"},
@@ -67,7 +68,8 @@ func filterModelOptions(options map[string]any, protocol string, cfg modelOption
 	if len(policyOptions) == 0 {
 		return nil
 	}
-	nativeTools := nativeProviderToolsFromOption(protocolKey, policyOptions["tools"], cfg.ModelCapabilitiesJSON)
+	allowedTools := nativeToolCapabilitiesFromConfig(cfg.ModelCapabilitiesJSON, protocolKey)
+	nativeTools := nativeProviderToolsFromOption(protocolKey, policyOptions["tools"], allowedTools)
 	delete(policyOptions, "tools")
 	denied := append([][]string{}, hardDeniedModelOptionPaths...)
 
@@ -154,13 +156,9 @@ func mergeModelOptionDefaults(defaults map[string]any, options map[string]any, l
 
 // nativeProviderToolsFromOption 将用户 options.tools 收敛为当前协议允许的官方原生工具。
 // 普通参数白名单不处理 tools，避免用户通过自由 JSON 绕过官方工具控制。
-func nativeProviderToolsFromOption(protocolKey string, raw any, capabilitiesJSON string) []map[string]any {
+func nativeProviderToolsFromOption(protocolKey string, raw any, allowedTools []nativeToolCapability) []map[string]any {
 	rawTools := providerToolOptionPayloads(raw)
-	if len(rawTools) == 0 {
-		return nil
-	}
-	allowedTools := nativeToolCapabilitiesFromConfig(capabilitiesJSON, protocolKey)
-	if len(allowedTools) == 0 {
+	if len(rawTools) == 0 || len(allowedTools) == 0 {
 		return nil
 	}
 	seen := make(map[string]struct{}, len(rawTools))
@@ -196,10 +194,11 @@ func nativeProviderToolPayload(protocolKey string, rawTool map[string]any, allow
 }
 
 type nativeToolCapability struct {
-	Key      string
-	Protocol string
-	Type     string
-	Payload  map[string]any
+	Key            string
+	Protocol       string
+	Type           string
+	Payload        map[string]any
+	DefaultEnabled bool
 }
 
 func (tool nativeToolCapability) Identity() string {
@@ -259,13 +258,26 @@ func nativeToolCapabilitiesFromConfig(raw string, protocolKey string) []nativeTo
 		capabilities = append(capabilities, tool)
 	}
 
+	// Explicitly configured tools take precedence over stale legacy keys
+	// and payloads, including when disabled or limited to another protocol.
+	configured := make(map[string]bool)
 	for _, item := range config.NativeTools {
-		if item.Enabled != nil && !*item.Enabled {
-			continue
-		}
 		key := strings.TrimSpace(item.Key)
 		if key == "" {
 			key = strings.TrimSpace(item.ToolKey)
+		}
+		if key == "" && protocolKey == "gemini_generate_content" {
+			if def, ok := nativetool.Find(protocolKey, item.Type); ok {
+				key = def.Key
+			} else if def, _, ok := nativetool.PayloadFromOption(protocolKey, item.Payload); ok {
+				key = def.Key
+			}
+		}
+		if key != "" {
+			configured[key] = true
+		}
+		if item.Enabled != nil && !*item.Enabled {
+			continue
 		}
 		protocols := nativeToolCapabilityProtocols(item.Protocols, item.Protocol)
 		definitions := nativeToolDefinitionsByKey(key)
@@ -287,11 +299,15 @@ func nativeToolCapabilitiesFromConfig(raw string, protocolKey string) []nativeTo
 					})
 					continue
 				}
+				if item.Payload == nil {
+					item.Payload = map[string]any{}
+				}
 				addCapability(nativeToolCapability{
-					Key:      key,
-					Protocol: textutil.FirstNonEmpty(protocol, definition.Protocol, protocolKey),
-					Type:     textutil.FirstNonEmpty(item.Type, definition.Type),
-					Payload:  nativetool.CanonicalPayload(definition, item.Payload),
+					Key:            key,
+					Protocol:       textutil.FirstNonEmpty(protocol, definition.Protocol, protocolKey),
+					Type:           textutil.FirstNonEmpty(item.Type, definition.Type),
+					Payload:        nativetool.CanonicalPayload(definition, item.Payload),
+					DefaultEnabled: item.DefaultEnabled,
 				})
 			}
 			continue
@@ -308,7 +324,7 @@ func nativeToolCapabilitiesFromConfig(raw string, protocolKey string) []nativeTo
 
 	for _, key := range config.NativeToolKeys {
 		key = strings.TrimSpace(key)
-		if key == "" {
+		if key == "" || configured[key] {
 			continue
 		}
 		for _, definition := range nativetool.Definitions() {
@@ -326,7 +342,7 @@ func nativeToolCapabilitiesFromConfig(raw string, protocolKey string) []nativeTo
 
 	for _, tool := range providerToolOptionPayloads(config.DefaultOptions["tools"]) {
 		definition, _, ok := nativetool.PayloadFromOption(protocolKey, tool)
-		if ok {
+		if ok && !configured[definition.Key] {
 			addCapability(nativeToolCapability{
 				Key:      definition.Key,
 				Protocol: definition.Protocol,

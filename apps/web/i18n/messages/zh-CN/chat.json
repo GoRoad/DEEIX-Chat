@@ -1163,6 +1163,14 @@
     "levelWithDefault": "{level}（默认）",
     "dialogDescription": "统一的思考强度，服务器会映射为该模型的原生参数。"
   },
+  "codeExecutionMode": {
+    "auto": "自动",
+    "autoHelp": "优先原生执行。带 PDF 时，按需另发计算请求，可能增加费用。",
+    "native_only": "仅原生",
+    "native_onlyHelp": "只在当前请求中执行。与 PDF 冲突时保留阅读，跳过计算。",
+    "off": "关闭",
+    "offHelp": "不使用代码执行，仍可阅读文档。"
+  },
   "modelControls": {
     "title": "对话参数",
     "more": "更多对话参数",

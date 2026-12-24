@@ -28,9 +28,18 @@ const anthropicDefaultMaxTokens = 64000
 //
 // 返回最终参数与本次生效的推理档位（无法得出时为空）。媒体生成链路不走这里。
 func resolveChatModelOptions(options map[string]any, protocol string, cfg modelOptionPolicyConfig) (map[string]any, string) {
+	filtered, level, _ := resolveChatOptionsAndExecution(options, protocol, cfg)
+	return filtered, level
+}
+
+func resolveChatOptionsAndExecution(options map[string]any, protocol string, cfg modelOptionPolicyConfig) (map[string]any, string, string) {
 	protocolKey := modelOptionPolicyProtocolKey(protocol)
 	capabilitiesJSON := cfg.ModelCapabilitiesJSON
 	defaults := modelCapabilityDefaultOptions(capabilitiesJSON)
+	allowedTools := nativeToolCapabilitiesFromConfig(capabilitiesJSON, protocolKey)
+	if protocolKey == "gemini_generate_content" {
+		defaults = withDefaultExecution(defaults, allowedTools, protocolKey)
+	}
 	result := cloneModelOptionMap(defaults)
 	if result == nil {
 		result = make(map[string]any)
@@ -80,6 +89,12 @@ func resolveChatModelOptions(options map[string]any, protocol string, cfg modelO
 	}
 	mergeModelOptionMap(result, rawOptions)
 	for _, path := range modelCapabilityLockedOptionPaths(capabilitiesJSON) {
+		if len(path) == 1 && (path[0] == "tools" || path[0] == executionModeKey) {
+			delete(result, path[0])
+			if path[0] == "tools" {
+				result[executionModeKey] = defaults[executionModeKey]
+			}
+		}
 		if value, ok := readModelOptionPath(defaults, path); ok {
 			writeModelOptionPath(result, path, cloneModelOptionValue(value))
 		}
@@ -90,7 +105,14 @@ func resolveChatModelOptions(options map[string]any, protocol string, cfg modelO
 		result, level = resolveChatReasoning(result, protocolKey, *capability, source, reasoningSelection, reasoningLocked)
 	}
 
-	nativeTools := nativeProviderToolsFromOption(protocolKey, result["tools"], capabilitiesJSON)
+	nativeTools := nativeProviderToolsFromOption(protocolKey, result["tools"], allowedTools)
+	mode := resolveExecutionMode(result[executionModeKey])
+	if protocolKey == "gemini_generate_content" || protocolKey == "gemini_interactions" {
+		if strings.TrimSpace(cfg.Mode) == modelOptionPolicyDisabled || result["tool_choice"] == "none" {
+			mode = executionOff
+		}
+		nativeTools = authorizedGoogleTools(protocolKey, nativeTools, allowedTools, mode)
+	}
 	delete(result, "tools")
 	for _, path := range hardDeniedModelOptionPaths {
 		deleteModelOptionPath(result, path)
@@ -100,9 +122,9 @@ func resolveChatModelOptions(options map[string]any, protocol string, cfg modelO
 		result["tools"] = nativeTools
 	}
 	if len(result) == 0 {
-		return nil, level
+		return nil, level, mode
 	}
-	return result, level
+	return result, level, mode
 }
 
 // resolveChatReasoning 按优先级决定思考参数，返回参数与生效档位。

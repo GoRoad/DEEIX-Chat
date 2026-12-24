@@ -31,6 +31,7 @@ type routeGenerationContext struct {
 	cfg                    config.Config
 	tools                  []llm.ToolDefinition
 	filePreference         fileToolPreference
+	canCalculate           bool
 	promptCacheSessionKey  string
 	statefulContextConfig  string
 	statefulContextState   string
@@ -63,6 +64,7 @@ type routeGenerationPlan struct {
 	fullLLMMessages           []llm.Message
 	generateInput             llm.GenerateInput
 	attachmentTool            *attachmentTool
+	calculationEnabled        bool
 	estimatedPromptTokens     int64
 	fullContextPromptTokens   int64
 	statefulPrefixFingerprint string
@@ -93,7 +95,7 @@ func (s *Service) prepareRouteGeneration(ctx context.Context, input routeGenerat
 	}
 
 	llmMessages := promptPlan.Messages
-	filteredOptions, reasoningEffort := resolveChatModelOptions(messageInput.Options, route.Protocol, modelOptionPolicyConfig{
+	filteredOptions, reasoningEffort, executionMode := resolveChatOptionsAndExecution(messageInput.Options, route.Protocol, modelOptionPolicyConfig{
 		Mode:                  cfg.ModelOptionPolicyMode,
 		AllowedPathsJSON:      cfg.ModelOptionAllowedPaths,
 		DeniedPathsJSON:       cfg.ModelOptionDeniedPaths,
@@ -143,6 +145,9 @@ func (s *Service) prepareRouteGeneration(ctx context.Context, input routeGenerat
 		cfg.ContextTokenBudgetEnabled,
 	)
 	llmMessages = cloneLLMMessages(generateInput.Messages)
+	// 只按裁剪后实际发出的内容选择工具，不能因早已移出上下文的附件禁用原生执行。
+	plan.calculationEnabled = planCalculation(&generateInput, route, executionMode, gen.canCalculate, budgetFit)
+	filteredOptions = generateInput.Options
 	if budgetFit.Trimmed {
 		plan.promptPlan.applyMessages(llmMessages)
 	}

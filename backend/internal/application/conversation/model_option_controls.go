@@ -8,7 +8,7 @@ import (
 
 // userChatOptionKeys 是普通用户在聊天请求 options 中仍可提交的键：原生工具选择（由模型配置收敛）。
 // 其余参数只能通过模型控件选择，参数内容由管理员声明。
-var userChatOptionKeys = map[string]struct{}{"tools": {}}
+var userChatOptionKeys = map[string]struct{}{"tools": {}, executionModeKey: {}}
 
 // restrictUserChatOptions 收敛聊天请求的 options 与 controls：管理员（allowRaw）保留高级 JSON；普通用户只保留
 // 原生工具选择，旧客户端的 options.reasoning_effort 转为思考强度控件选择（控件未提交时）。

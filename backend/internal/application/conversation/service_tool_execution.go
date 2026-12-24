@@ -30,6 +30,7 @@ type executeAssistantToolCallsInput struct {
 	ResultTokenBudget int64
 	Ephemeral         bool
 	AttachmentTool    *attachmentTool
+	Calculate         calculationFunc
 	NativeFileCount   int
 }
 
@@ -41,6 +42,8 @@ type executeAssistantToolCallsResult struct {
 	// MCPToolUsage 聚合本批真正到达上游的成功 MCP 调用，供计费台账消费。
 	MCPToolUsage []MCPToolUsageItem
 	FatalErr     error
+	// A local cancellation or budget refusal must not be reported as an upstream failure.
+	StopErr error
 }
 
 type toolExecutionRecord struct {
@@ -73,13 +76,16 @@ func (s *Service) executeAssistantToolCalls(ctx context.Context, input executeAs
 	executedToolCalls := append([]llm.ToolCall(nil), toolCalls...)
 	// Only report local files after persistence. Do not copy the document
 	// body into the visible MCP trace.
-	traceCalls := toolCalls
-	if input.TraceRecorder != nil && input.AttachmentTool != nil {
-		traceCalls = nil
+	var traceCalls []llm.ToolCall
+	if input.TraceRecorder != nil {
 		for _, call := range toolCalls {
-			if !input.AttachmentTool.handles(call) {
-				traceCalls = append(traceCalls, call)
+			if input.AttachmentTool.handles(call) {
+				continue
 			}
+			if strings.TrimSpace(call.ToolName) == calculationName && resolveMCPBinding(calculationName, input.MCPBindings) == nil {
+				call.ArgumentsJSON = ""
+			}
+			traceCalls = append(traceCalls, call)
 		}
 	}
 	if input.TraceRecorder != nil && len(traceCalls) > 0 {
@@ -90,6 +96,7 @@ func (s *Service) executeAssistantToolCalls(ctx context.Context, input executeAs
 	slots := make([]toolExecutionSlot, len(toolCalls))
 	var mcpToolUsage []MCPToolUsageItem
 	var fatalErr error
+	var stopErr error
 	for i, item := range toolCalls {
 		modelToolName := strings.TrimSpace(item.ToolName)
 		executionToolName := resolveExecutionToolName(modelToolName, input.ToolNameMap)
@@ -118,6 +125,18 @@ func (s *Service) executeAssistantToolCalls(ctx context.Context, input executeAs
 			continue
 		}
 		binding := resolveMCPBinding(modelToolName, input.MCPBindings)
+		if binding == nil && modelToolName == calculationName {
+			row.InputJSON = ""
+		}
+		if binding == nil && !input.Ephemeral && input.Calculate != nil && item.ToolName == calculationName && row.ToolType == "function" {
+			slots[i], stopErr = input.Calculate.execute(ctx, item, row, input.Ledger)
+			if stopErr != nil {
+				slots = slots[:i+1]
+				executedToolCalls = executedToolCalls[:i+1]
+				break
+			}
+			continue
+		}
 		if binding == nil {
 			row.Status = "error"
 			row.ErrorJSON = toolNotEnabledForRunMessage(modelToolName)
@@ -244,6 +263,7 @@ func (s *Service) executeAssistantToolCalls(ctx context.Context, input executeAs
 		PersistedToolCallKeys: persistedToolCallKeys,
 		MCPToolUsage:          mcpToolUsage,
 		FatalErr:              fatalErr,
+		StopErr:               stopErr,
 	}
 }
 

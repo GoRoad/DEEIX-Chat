@@ -52,10 +52,11 @@ import {
   optionControlSelections,
 } from "@/features/chat/model/chat-option-controls";
 import {
-  hasProviderTool,
+  type NativeToolChoice,
   type NativeToolVisualOption,
+  nativeToolState,
   nativeToolVisualOptionsFromConfigs,
-  setProviderToolEnabled,
+  setProviderToolChoice,
 } from "@/features/chat/model/chat-native-tools";
 import { useOptionalAuthSession } from "@/shared/auth/auth-session-context";
 import { ChatMentionMenuPortal } from "@/features/chat/components/shared/chat-mention-menu";
@@ -490,7 +491,7 @@ function ChatInputComponent({
   const mediaParametersLabel = isMediaMode ? tComposer(`mediaMode.parameters.${submitTask}`) : "";
   const { placements: controlPlacements, setPlacements: setControlPlacements } = useChatModelControlPlacements();
   const nativeToolOptions = React.useMemo(
-    () => (isMediaMode || !selectedModel
+    () => (isMediaMode || !selectedModel || modelOptionPolicyDisabled
       ? []
       : nativeToolVisualOptionsFromConfigs(
         selectedModel.nativeTools,
@@ -498,15 +499,15 @@ function ChatInputComponent({
         modelOptionPolicy?.nativeTools ?? [],
         selectedProtocols,
       )),
-    [isMediaMode, modelOptionPolicy?.nativeTools, selectedModel, selectedProtocols],
+    [isMediaMode, modelOptionPolicy?.nativeTools, modelOptionPolicyDisabled, selectedModel, selectedProtocols],
   );
-  const isNativeToolEnabled = React.useCallback(
-    (tool: NativeToolVisualOption) => hasProviderTool(options, tool.variants),
-    [options],
+  const getNativeToolState = React.useCallback(
+    (tool: NativeToolVisualOption) => nativeToolState(tool.variants, options, defaultOptions, selectedModel?.lockedOptionPaths ?? []),
+    [defaultOptions, options, selectedModel?.lockedOptionPaths],
   );
-  const handleNativeToolChange = React.useCallback((tool: NativeToolVisualOption, enabled: boolean) => {
-    onOptionsChange((current) => setProviderToolEnabled(current, tool.variants, enabled));
-  }, [onOptionsChange]);
+  const handleNativeToolChange = React.useCallback((tool: NativeToolVisualOption, choice: NativeToolChoice) => {
+    onOptionsChange((current) => setProviderToolChoice(current, tool.variants, choice, defaultOptions));
+  }, [defaultOptions, onOptionsChange]);
   const showMCPToolsButton = availableTools.length > 0 && !isMediaMode;
   const showHTMLVisualPromptButton = !isMediaMode;
   const hasComposerAttachments = attachments.length > 0 || uploadingAttachments.length > 0;
@@ -1247,7 +1248,7 @@ function ChatInputComponent({
                   controls={isMediaMode ? mediaControls : selectedModel.controls}
                   selections={isMediaMode ? mediaControlSelections : controlSelections}
                   nativeTools={nativeToolOptions}
-                  isNativeToolEnabled={isNativeToolEnabled}
+                  getNativeToolState={getNativeToolState}
                   placements={controlPlacements}
                   disabled={loading || uploading || modelLoading}
                   placementPreference={isConversationMode ? "top" : "bottom"}

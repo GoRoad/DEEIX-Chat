@@ -126,7 +126,7 @@ function resolveNativeTools(raw: string): ModelNativeToolConfig[] {
         defaultEnabled: source.defaultEnabled === true,
         payload,
       }];
-    }).filter((item) => item.enabled);
+    }); // Preserve explicit opt-outs so legacy keys cannot restore a disabled tool.
   }
   return resolveNativeToolKeys(raw).map((key, index) => ({
     id: nativeToolID({ key, protocols: [], type: "", index }),

@@ -1163,6 +1163,14 @@
     "levelWithDefault": "{level} (default)",
     "dialogDescription": "Unified reasoning level; the server maps it to this model's native parameter."
   },
+  "codeExecutionMode": {
+    "auto": "Auto",
+    "autoHelp": "Prefer native execution. With a PDF, calculations may use a separate paid request.",
+    "native_only": "Native only",
+    "native_onlyHelp": "Run code in this request only. If a PDF conflicts, read it without running code.",
+    "off": "Off",
+    "offHelp": "Read documents without running code."
+  },
   "modelControls": {
     "title": "Chat parameters",
     "more": "More chat parameters",

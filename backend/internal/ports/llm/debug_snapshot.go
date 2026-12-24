@@ -75,6 +75,15 @@ func sanitizeUpstreamDebugValue(value any, parentKey string, parent map[string]a
 	case map[string]any:
 		result := make(map[string]any, len(current))
 		for key, child := range current {
+			// Gemini replays the calculator's arguments and output when composing
+			// the final answer. They may contain values from a private document.
+			if name, _ := current["name"].(string); strings.TrimSpace(name) == "deeix_calculate" &&
+				((key == "args" && (parentKey == "functionCall" || parentKey == "function_call")) ||
+					(key == "response" && (parentKey == "functionResponse" || parentKey == "function_response"))) {
+				result[key] = "[redacted]"
+				(*redactedParts)++
+				continue
+			}
 			if text, ok := child.(string); ok && shouldRedactDebugString(key, parentKey, current, text) {
 				result[key] = upstreamDebugBinaryPlaceholder(key, text)
 				(*redactedParts)++

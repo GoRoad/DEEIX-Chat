@@ -3,6 +3,7 @@ package conversation
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -717,6 +718,7 @@ func (s *Service) sendMessageInternal(
 		cfg:                    cfg,
 		tools:                  toolRuntime.definitions,
 		filePreference:         s.fileToolPreference(ctx, input, s.resolveMaxToolCallsPerRun()-len(imageProcessing.Rows)),
+		canCalculate:           runner.maxLLMCalls >= 3 && s.resolveMaxToolCallsPerRun() > len(imageProcessing.Rows),
 		promptCacheSessionKey:  promptCacheSessionKey,
 		statefulContextConfig:  buildPromptContextConfigSignature(cfg),
 		statefulContextState:   buildPromptContextStateSignature(prefixMemories),
@@ -798,6 +800,7 @@ func (s *Service) sendMessageInternal(
 			return nil, buildErr
 		}
 		runState.applyRoute(route)
+		gen.canCalculate = gen.canCalculate && runner.llmRequestCount+3 <= runner.maxLLMCalls
 		plan = s.prepareRouteGeneration(ctx, routeGenerationPreparationInput{
 			Generation:               gen,
 			Route:                    route,
@@ -864,13 +867,43 @@ func (s *Service) sendMessageInternal(
 	// 工具回灌的每次上游调用都独立计费：按本条消息已产生的用量加本次调用的预估成本校验预留，
 	// 余额不足时在发起调用前终止，已产生的用量走中断结算。
 	ensureFollowUpBudget := func(nextInput llm.GenerateInput) error {
-		return s.ensureUsageBudgetCoversEstimate(ctx, input.UsageAuthorization, route, filteredOptions, followUpUsageBudgetEstimate(
+		estimate := followUpUsageBudgetEstimate(
 			runner.usage.billedUsage(),
 			estimateBillableInputTokens(nextInput, llmMessages),
-			filteredOptions,
-		))
+			nextInput.Options,
+		)
+		estimate.CallCount = int64(runner.completedLLMCallCount + 1)
+		return s.ensureUsageBudgetCoversEstimate(ctx, input.UsageAuthorization, route, nextInput.Options, estimate)
 	}
 
+	var calculate calculationFunc
+	if plan.calculationEnabled {
+		calculate = func(toolCtx context.Context, args string) (string, error) {
+			child := calculationInput(args, generateInput.Options)
+			if runner.llmRequestCount+1 >= runner.maxLLMCalls {
+				return "", nil
+			}
+			if _, fit := fitGenerateInputToModelBudget(child, route.UpstreamModel, route.ModelCapabilitiesJSON, cfg.ContextWindowFallbackTokens, cfg.ContextTokenBudgetEnabled); fit.Exceeded {
+				return "", nil
+			}
+			if err := ensureFollowUpBudget(child); err != nil {
+				return "", err
+			}
+			out, childErr := runner.calculate(toolCtx, child)
+			llmCallCount = runner.llmRequestCount
+			if out != nil {
+				totalUsage = mergeFollowUpUsage(totalUsage, out, runner.usage)
+				totalServerSideToolUsage = addServerSideToolUsage(totalServerSideToolUsage, out.ServerSideToolUsage)
+			}
+			if generationCanceled(ctx, childErr) || ctx.Err() != nil {
+				return "", ErrMessageGenerationCanceled
+			}
+			if childErr != nil {
+				return "", nil // 回灌可恢复的工具错误，不泄露上游错误详情或重试。
+			}
+			return calculationOutput(out), nil
+		}
+	}
 	attachments := plan.attachmentTool
 	toolsEnabled := !generateInput.DisableTools
 	for toolsEnabled && len(upstreamOutput.ToolCalls) > 0 && remainingToolCalls > 0 {
@@ -917,6 +950,7 @@ func (s *Service) sendMessageInternal(
 			RunID:             runID,
 			ToolCalls:         pendingToolCalls,
 			AttachmentTool:    attachments,
+			Calculate:         calculate,
 			NativeFileCount:   len(files.files),
 			ToolCallLimit:     remainingToolCalls,
 			TraceRecorder:     traceRecorder,
@@ -938,6 +972,10 @@ func (s *Service) sendMessageInternal(
 		mergeToolCallPersistenceKeys(&persistedToolCallKeys, toolResult.PersistedToolCallKeys)
 		totalMCPToolUsage = mergeMCPToolUsage(totalMCPToolUsage, toolResult.MCPToolUsage)
 		remainingToolCalls -= len(toolResult.Rows)
+		if toolResult.StopErr != nil {
+			retErr = toolResult.StopErr
+			return nil, retErr
+		}
 		if toolResult.FatalErr != nil {
 			retErr = wrapUpstreamRequestError(toolResult.FatalErr)
 			return nil, retErr
@@ -978,11 +1016,16 @@ func (s *Service) sendMessageInternal(
 		}
 
 		// Go straight to the tool-free final synthesis below. Otherwise the
-		// model could request an attachment we no longer have budget to save.
-		if attachments != nil && remainingToolCalls <= 0 {
+		// model could request a local tool we no longer have budget to run.
+		if (attachments != nil || calculate != nil) && remainingToolCalls <= 0 {
 			break
 		}
 		followUpInput := generateInput
+		if calculate != nil && llmCallCount+3 > runner.maxLLMCalls {
+			followUpInput.Tools = slices.DeleteFunc(slices.Clone(followUpInput.Tools), isCalculationDefinition)
+			generateInput.Tools = followUpInput.Tools
+			calculate = nil
+		}
 		if llmCallCount+1 >= runner.maxLLMCalls {
 			followUpInput.Messages = buildFinalToolSynthesisMessages(llmMessages, "The maximum number of LLM calls for this run has been reached. Stop calling tools and produce the final answer based on the tool results already available. If the information is insufficient, state the missing information directly.")
 			followUpInput.Tools = nil
